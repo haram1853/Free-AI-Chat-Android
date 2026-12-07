@@ -5,9 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,6 +33,9 @@ import androidx.compose.ui.unit.sp
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,11 +50,11 @@ data class AiModel(val name: String, val modelId: String, val description: Strin
 data class ChatMessage(val text: String, val fromUser: Boolean, val modelName: String)
 
 private val models = listOf(
-    AiModel("Автовыбор Free", "openrouter/free", "Автоматически выбирает доступную бесплатную модель"),
-    AiModel("DeepSeek", "deepseek/deepseek-r1:free", "Если бесплатный маршрут доступен"),
-    AiModel("Qwen", "qwen/qwen3-4b:free", "Если бесплатный маршрут доступен"),
-    AiModel("Llama", "meta-llama/llama-3.3-70b-instruct:free", "Если бесплатный маршрут доступен"),
-    AiModel("Gemma", "google/gemma-4-26b-a4b-it:free", "Бесплатный вариант Gemma")
+    AiModel("Auto Free", "openrouter/free", "Автоматический выбор бесплатной модели"),
+    AiModel("DeepSeek", "deepseek/deepseek-r1:free", "Рассуждения и анализ"),
+    AiModel("Qwen", "qwen/qwen3-4b:free", "Универсальная модель"),
+    AiModel("Llama", "meta-llama/llama-3.3-70b-instruct:free", "Универсальные ответы"),
+    AiModel("Gemma", "google/gemma-3-12b-it:free", "Модель Google")
 )
 
 class MainActivity : ComponentActivity() {
@@ -73,91 +79,119 @@ fun FreeAiHubApp() {
         )
     }
     var apiKey by remember { mutableStateOf(securePrefs.getString("openrouter_key", "") ?: "") }
-    var selectedModel by remember { mutableStateOf(models.first()) }
-    var expanded by remember { mutableStateOf(false) }
+    val selectedModels = remember { mutableStateListOf(models.first()) }
     var showSettings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val scope = rememberCoroutineScope()
-    val accent = Color(0xFF9BC8FF)
+    val accent = Color(0xFFB8D7FF)
+    val muted = Color(0xFFAAB9D0)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = accent, onPrimary = Color(0xFF10243B),
-            background = Color(0xFF080D18), surface = Color(0xFF151E30),
+            background = Color(0xFF080D18), surface = Color(0xFF18243A),
             onSurface = Color(0xFFF2F6FF), onBackground = Color(0xFFF2F6FF),
-            secondary = Color(0xFFB8A7FF)
+            secondary = Color(0xFFC5B7FF)
         )
     ) {
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(listOf(Color(0xFF17243B), Color(0xFF080D18), Color(0xFF090D16)))
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF243B5C), Color(0xFF101A2D), Color(0xFF080D18), Color(0xFF11182A))
+                )
             )
         ) {
+            // Soft ambient light behind the translucent glass surfaces.
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 12.dp)
+                    .size(190.dp).blur(65.dp)
+                    .background(Color(0xFF668EDB).copy(alpha = 0.30f), CircleShape)
+            )
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(bottom = 100.dp, start = 0.dp)
+                    .size(220.dp).blur(75.dp)
+                    .background(Color(0xFF8C75D8).copy(alpha = 0.22f), CircleShape)
+            )
+
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(15.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFFB7D9FF), Color(0xFF8F8BFF)))),
+                        Modifier.size(46.dp).clip(RoundedCornerShape(16.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFFD8EAFF), Color(0xFF8F9DFF)))),
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Default.SmartToy, null, tint = Color(0xFF18243A)) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("AI Hub", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                        Text("Твои AI-модели в одном месте", color = Color(0xFFADBBD0), fontSize = 12.sp)
+                        Text("Несколько ИИ — один диалог", color = muted, fontSize = 12.sp)
                     }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, "Настройки", tint = accent)
                     }
                 }
 
+                // Liquid Glass model selector with independent multi-selection.
                 Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(25.dp))
-                        .background(Color.White.copy(alpha = 0.075f))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(25.dp))
-                        .padding(16.dp)
+                    Modifier.fillMaxWidth().padding(horizontal = 15.dp)
+                        .clip(RoundedCornerShape(27.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.055f))
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(27.dp))
+                        .padding(15.dp)
                 ) {
-                    Text("ВЫБРАННАЯ МОДЕЛЬ", color = Color(0xFF9EADC4), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Box {
-                        Surface(
-                            onClick = { expanded = true },
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(17.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF344C70)), contentAlignment = Alignment.Center) {
-                                    Text(selectedModel.name.take(1), fontWeight = FontWeight.Bold, color = Color.White)
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(selectedModel.name, fontWeight = FontWeight.SemiBold)
-                                    Text(selectedModel.description, color = Color(0xFFADBBD0), fontSize = 12.sp)
-                                }
-                                Text("⌄", fontSize = 22.sp, color = accent)
-                            }
-                        }
-                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            models.forEach { model ->
-                                DropdownMenuItem(
-                                    text = { Column {
-                                        Text(model.name, fontWeight = FontWeight.SemiBold)
-                                        Text(model.description, fontSize = 11.sp, color = Color.Gray)
-                                    } },
-                                    onClick = { selectedModel = model; expanded = false }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("МОДЕЛИ В ЭТОМ ЧАТЕ", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text("${selectedModels.size} выбрано", color = accent, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        models.forEach { model ->
+                            val isSelected = selectedModels.any { it.modelId == model.modelId }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    if (isSelected) {
+                                        if (selectedModels.size > 1) selectedModels.removeAll { it.modelId == model.modelId }
+                                    } else {
+                                        selectedModels.add(model)
+                                    }
+                                },
+                                label = { Text(model.name, fontSize = 12.sp) },
+                                leadingIcon = if (isSelected) {
+                                    { Text("✓", color = accent, fontWeight = FontWeight.Bold) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFF789BCB).copy(alpha = 0.30f),
+                                    selectedLabelColor = Color.White,
+                                    containerColor = Color.White.copy(alpha = 0.055f),
+                                    labelColor = muted
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true, selected = isSelected,
+                                    borderColor = Color.White.copy(alpha = 0.15f),
+                                    selectedBorderColor = accent.copy(alpha = 0.65f)
                                 )
-                            }
+                            )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text("DeepSeek  ·  Qwen  ·  Llama  ·  Gemma  ·  Auto Free", color = Color(0xFF9EADC4), fontSize = 11.sp)
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        "Нажми на несколько моделей — каждая ответит на твоё сообщение отдельно.",
+                        color = muted, fontSize = 11.sp
+                    )
                 }
 
                 if (error != null) {
@@ -171,23 +205,24 @@ fun FreeAiHubApp() {
                         verticalArrangement = Arrangement.Center
                     ) {
                         Box(
-                            Modifier.size(78.dp).clip(RoundedCornerShape(27.dp))
-                                .background(Color.White.copy(alpha = 0.08f)),
+                            Modifier.size(82.dp).clip(RoundedCornerShape(28.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .border(1.dp, Color.White.copy(alpha = 0.17f), RoundedCornerShape(28.dp)),
                             contentAlignment = Alignment.Center
-                        ) { Icon(Icons.Default.SmartToy, null, tint = accent, modifier = Modifier.size(38.dp)) }
+                        ) { Icon(Icons.Default.SmartToy, null, tint = accent, modifier = Modifier.size(40.dp)) }
                         Spacer(Modifier.height(18.dp))
-                        Text("С чего начнём?", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                        Text("Выбери модель и задай ей вопрос", color = Color(0xFFADBBD0), fontSize = 14.sp)
+                        Text("Спроси сразу несколько ИИ", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("Выбери модели выше и сравни их ответы", color = muted, fontSize = 13.sp)
                         Spacer(Modifier.height(18.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SuggestionChip(onClick = { draft = "Объясни, как работает искусственный интеллект" }, label = { Text("Объясни ИИ") })
-                            SuggestionChip(onClick = { draft = "Помоги написать код на Kotlin" }, label = { Text("Напиши код") })
-                        }
+                        SuggestionChip(
+                            onClick = { draft = "Сравните свои подходы и объясните, как работает искусственный интеллект." },
+                            label = { Text("Сравнить ответы") }
+                        )
                     }
                 } else {
                     LazyColumn(
-                        Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Modifier.weight(1f).fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
                         items(messages) { msg ->
                             Column(
@@ -195,36 +230,50 @@ fun FreeAiHubApp() {
                                 horizontalAlignment = if (msg.fromUser) Alignment.End else Alignment.Start
                             ) {
                                 Surface(
-                                    color = if (msg.fromUser) Color(0xFF29466C) else Color.White.copy(alpha = 0.09f),
-                                    shape = RoundedCornerShape(20.dp),
-                                    modifier = Modifier.widthIn(max = 320.dp)
+                                    color = if (msg.fromUser) Color(0xFF426A9D).copy(alpha = 0.72f)
+                                    else Color.White.copy(alpha = 0.105f),
+                                    shape = RoundedCornerShape(21.dp),
+                                    modifier = Modifier.widthIn(max = 340.dp)
+                                        .border(1.dp, Color.White.copy(alpha = if (msg.fromUser) 0.18f else 0.14f), RoundedCornerShape(21.dp))
                                 ) {
                                     Column(Modifier.padding(14.dp)) {
-                                        if (!msg.fromUser) Text(msg.modelName, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        if (!msg.fromUser) {
+                                            Text(msg.modelName, color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.height(4.dp))
+                                        }
                                         Text(msg.text, color = Color(0xFFF2F6FF), fontSize = 14.sp)
                                     }
                                 }
                             }
                         }
-                        if (loading) item { Text("Модель отвечает…", color = accent, modifier = Modifier.padding(8.dp)) }
+                        if (loading) {
+                            item {
+                                Text(
+                                    "Модели готовят ответы…",
+                                    color = accent,
+                                    modifier = Modifier.padding(8.dp),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
                     }
                 }
 
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
-                        .clip(RoundedCornerShape(25.dp))
-                        .background(Color.White.copy(alpha = 0.09f))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(25.dp))
-                        .padding(8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp)
+                        .clip(RoundedCornerShape(27.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(1.dp, Color.White.copy(alpha = 0.21f), RoundedCornerShape(27.dp))
+                        .padding(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { messages.clear(); error = null }) {
-                        Icon(Icons.Default.Add, "Новый диалог", tint = Color(0xFFADBBD0))
+                        Icon(Icons.Default.Add, "Новый диалог", tint = muted)
                     }
                     TextField(
                         value = draft, onValueChange = { draft = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение…", color = Color(0xFF8F9DB2)) },
+                        placeholder = { Text("Сообщение…", color = Color(0xFF9AA9C0)) },
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
@@ -242,17 +291,26 @@ fun FreeAiHubApp() {
                             } else {
                                 draft = ""
                                 error = null
-                                messages.add(ChatMessage(prompt, true, selectedModel.name))
+                                val selectedAtSend = selectedModels.toList()
+                                val historySnapshot = messages.toList() + ChatMessage(prompt, true, "Ты")
+                                messages.add(ChatMessage(prompt, true, "Ты"))
                                 loading = true
-                                val modelAtSend = selectedModel
                                 scope.launch {
-                                    val answer = withContext(Dispatchers.IO) {
-                                        askOpenRouter(apiKey, modelAtSend, messages.filter { it.modelName == modelAtSend.name })
+                                    val results = coroutineScope {
+                                        selectedAtSend.map { model ->
+                                            async(Dispatchers.IO) {
+                                                val modelHistory = historySnapshot.filter {
+                                                    it.fromUser || it.modelName == model.name
+                                                }
+                                                model to askOpenRouter(apiKey, model, modelHistory)
+                                            }
+                                        }.awaitAll()
                                     }
-                                    if (answer.isSuccess) {
-                                        messages.add(ChatMessage(answer.getOrThrow(), false, modelAtSend.name))
-                                    } else {
-                                        error = answer.exceptionOrNull()?.message ?: "Не удалось получить ответ."
+                                    results.forEach { (model, result) ->
+                                        val text = result.getOrElse {
+                                            "Не удалось получить ответ: ${it.message ?: "ошибка запроса"}"
+                                        }
+                                        messages.add(ChatMessage(text, false, model.name))
                                     }
                                     loading = false
                                 }
@@ -263,9 +321,9 @@ fun FreeAiHubApp() {
                     }
                 }
                 Text(
-                    "Бесплатные модели имеют ограничения по запросам; список моделей меняется.",
-                    color = Color(0xFF7F8DA3), fontSize = 10.sp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 7.dp)
+                    "Бесплатные модели и лимиты зависят от OpenRouter.",
+                    color = Color(0xFF8493AA), fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp)
                 )
             }
         }
@@ -287,7 +345,7 @@ fun FreeAiHubApp() {
                             singleLine = true
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("Ключ создаётся в личном кабинете OpenRouter.", color = accent, fontSize = 12.sp)
+                        Text("Ключ создаётся в личном кабинете OpenRouter. Некоторые бесплатные модели могут быть временно недоступны.", color = accent, fontSize = 12.sp)
                     }
                 },
                 confirmButton = {
@@ -311,9 +369,16 @@ private fun askOpenRouter(
     val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
     val msgs = JSONArray()
     history.forEach { item ->
-        msgs.put(JSONObject().put("role", if (item.fromUser) "user" else "assistant").put("content", item.text))
+        msgs.put(
+            JSONObject()
+                .put("role", if (item.fromUser) "user" else "assistant")
+                .put("content", item.text)
+        )
     }
-    val payload = JSONObject().put("model", model.modelId).put("messages", msgs).put("temperature", 0.7)
+    val payload = JSONObject()
+        .put("model", model.modelId)
+        .put("messages", msgs)
+        .put("temperature", 0.7)
     val request = Request.Builder()
         .url("https://openrouter.ai/api/v1/chat/completions")
         .header("Authorization", "Bearer $apiKey")
