@@ -44,10 +44,11 @@ data class AiModel(val name: String, val modelId: String, val description: Strin
 data class ChatMessage(val text: String, val fromUser: Boolean, val modelName: String)
 
 private val models = listOf(
-    AiModel("DeepSeek", "deepseek/deepseek-r1:free", "Рассуждения и сложные задачи"),
-    AiModel("Qwen", "qwen/qwen3-4b:free", "Универсальная модель"),
-    AiModel("Llama", "meta-llama/llama-3.3-70b-instruct:free", "Диалоги и тексты"),
-    AiModel("Gemma", "google/gemma-3-12b-it:free", "Быстрые ответы")
+    AiModel("Автовыбор Free", "openrouter/free", "Автоматически выбирает доступную бесплатную модель"),
+    AiModel("DeepSeek", "deepseek/deepseek-r1:free", "Если бесплатный маршрут доступен"),
+    AiModel("Qwen", "qwen/qwen3-4b:free", "Если бесплатный маршрут доступен"),
+    AiModel("Llama", "meta-llama/llama-3.3-70b-instruct:free", "Если бесплатный маршрут доступен"),
+    AiModel("Gemma", "google/gemma-4-26b-a4b-it:free", "Бесплатный вариант Gemma")
 )
 
 class MainActivity : ComponentActivity() {
@@ -80,20 +81,19 @@ fun FreeAiHubApp() {
     var error by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val scope = rememberCoroutineScope()
-    val bg = Color(0xFF080D18)
-    val panel = Color(0xFF151E30)
     val accent = Color(0xFF9BC8FF)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = accent, onPrimary = Color(0xFF10243B),
-            background = bg, surface = panel, onSurface = Color(0xFFF2F6FF),
-            onBackground = Color(0xFFF2F6FF), secondary = Color(0xFFB8A7FF)
+            background = Color(0xFF080D18), surface = Color(0xFF151E30),
+            onSurface = Color(0xFFF2F6FF), onBackground = Color(0xFFF2F6FF),
+            secondary = Color(0xFFB8A7FF)
         )
     ) {
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(listOf(Color(0xFF17243B), bg, Color(0xFF090D16)))
+                Brush.verticalGradient(listOf(Color(0xFF17243B), Color(0xFF080D18), Color(0xFF090D16)))
             )
         ) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -157,7 +157,7 @@ fun FreeAiHubApp() {
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("DeepSeek  ·  Qwen  ·  Llama  ·  Gemma", color = Color(0xFF9EADC4), fontSize = 11.sp)
+                    Text("DeepSeek  ·  Qwen  ·  Llama  ·  Gemma  ·  Auto Free", color = Color(0xFF9EADC4), fontSize = 11.sp)
                 }
 
                 if (error != null) {
@@ -246,7 +246,9 @@ fun FreeAiHubApp() {
                                 loading = true
                                 val modelAtSend = selectedModel
                                 scope.launch {
-                                    val answer = withContext(Dispatchers.IO) { askOpenRouter(apiKey, modelAtSend, messages.filter { it.modelName == modelAtSend.name }) }
+                                    val answer = withContext(Dispatchers.IO) {
+                                        askOpenRouter(apiKey, modelAtSend, messages.filter { it.modelName == modelAtSend.name })
+                                    }
                                     if (answer.isSuccess) {
                                         messages.add(ChatMessage(answer.getOrThrow(), false, modelAtSend.name))
                                     } else {
@@ -261,7 +263,7 @@ fun FreeAiHubApp() {
                     }
                 }
                 Text(
-                    "Бесплатные лимиты и доступность моделей зависят от провайдера.",
+                    "Бесплатные модели имеют ограничения по запросам; список моделей меняется.",
                     color = Color(0xFF7F8DA3), fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 7.dp)
                 )
@@ -285,7 +287,7 @@ fun FreeAiHubApp() {
                             singleLine = true
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("Получить ключ: openrouter.ai/keys", color = accent, fontSize = 12.sp)
+                        Text("Ключ создаётся в личном кабинете OpenRouter.", color = accent, fontSize = 12.sp)
                     }
                 },
                 confirmButton = {
@@ -306,34 +308,28 @@ private fun askOpenRouter(
     model: AiModel,
     history: List<ChatMessage>
 ): Result<String> = runCatching {
-    val client = OkHttpClient.Builder()
-        .callTimeout(90, TimeUnit.SECONDS)
-        .build()
+    val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
     val msgs = JSONArray()
     history.forEach { item ->
         msgs.put(JSONObject().put("role", if (item.fromUser) "user" else "assistant").put("content", item.text))
     }
-    val payload = JSONObject()
-        .put("model", model.modelId)
-        .put("messages", msgs)
-        .put("temperature", 0.7)
-    val body = payload.toString().toRequestBody("application/json".toMediaType())
+    val payload = JSONObject().put("model", model.modelId).put("messages", msgs).put("temperature", 0.7)
     val request = Request.Builder()
         .url("https://openrouter.ai/api/v1/chat/completions")
         .header("Authorization", "Bearer $apiKey")
         .header("Content-Type", "application/json")
         .header("HTTP-Referer", "https://github.com/haram1853/Free-AI-Chat-Android")
         .header("X-Title", "Free AI Hub")
-        .post(body)
+        .post(payload.toString().toRequestBody("application/json".toMediaType()))
         .build()
     client.newCall(request).execute().use { response ->
         val raw = response.body?.string().orEmpty()
         if (!response.isSuccessful) {
             val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
-            throw IllegalStateException(detail?.takeIf { !it.isNullOrBlank() } ?: "Ошибка API: HTTP ${response.code}")
+            throw IllegalStateException(detail?.takeIf { it.isNotBlank() } ?: "Ошибка API: HTTP ${response.code}")
         }
-        val content = JSONObject(raw).optJSONArray("choices")
+        val answer = JSONObject(raw).optJSONArray("choices")
             ?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-        content?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Модель вернула пустой ответ.")
+        answer?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Модель вернула пустой ответ.")
     }
 }
