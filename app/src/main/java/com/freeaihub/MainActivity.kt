@@ -142,10 +142,14 @@ fun FreeAiHubApp() {
                         .clip(RoundedCornerShape(27.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.055f))
+                                listOf(
+                                    Color.White.copy(alpha = 0.20f),
+                                    Color(0xFFB8D7FF).copy(alpha = 0.075f),
+                                    Color.White.copy(alpha = 0.035f)
+                                )
                             )
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(27.dp))
+                        .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.07f))), RoundedCornerShape(27.dp))
                         .padding(15.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -189,7 +193,7 @@ fun FreeAiHubApp() {
                     }
                     Spacer(Modifier.height(7.dp))
                     Text(
-                        "Нажми на несколько моделей — каждая ответит на твоё сообщение отдельно.",
+                        "Командный режим: модели отвечают по очереди и учитывают ответы предыдущих участников.",
                         color = muted, fontSize = 11.sp
                     )
                 }
@@ -211,8 +215,8 @@ fun FreeAiHubApp() {
                             contentAlignment = Alignment.Center
                         ) { Icon(Icons.Default.SmartToy, null, tint = accent, modifier = Modifier.size(40.dp)) }
                         Spacer(Modifier.height(18.dp))
-                        Text("Спроси сразу несколько ИИ", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                        Text("Выбери модели выше и сравни их ответы", color = muted, fontSize = 13.sp)
+                        Text("Собери команду из ИИ", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("Каждая следующая модель увидит предыдущие ответы", color = muted, fontSize = 13.sp)
                         Spacer(Modifier.height(18.dp))
                         SuggestionChip(
                             onClick = { draft = "Сравните свои подходы и объясните, как работает искусственный интеллект." },
@@ -249,7 +253,7 @@ fun FreeAiHubApp() {
                         if (loading) {
                             item {
                                 Text(
-                                    "Модели готовят ответы…",
+                                    "Команда моделей обсуждает вопрос…",
                                     color = accent,
                                     modifier = Modifier.padding(8.dp),
                                     fontSize = 12.sp
@@ -296,21 +300,27 @@ fun FreeAiHubApp() {
                                 messages.add(ChatMessage(prompt, true, "Ты"))
                                 loading = true
                                 scope.launch {
-                                    val results = coroutineScope {
-                                        selectedAtSend.map { model ->
-                                            async(Dispatchers.IO) {
-                                                val modelHistory = historySnapshot.filter {
-                                                    it.fromUser || it.modelName == model.name
-                                                }
-                                                model to askOpenRouter(apiKey, model, modelHistory)
-                                            }
-                                        }.awaitAll()
-                                    }
-                                    results.forEach { (model, result) ->
-                                        val text = result.getOrElse {
+                                    // Team mode: models answer one by one. Each next model receives
+                                    // the earlier models' answers as additional context.
+                                    val teamAnswers = mutableListOf<ChatMessage>()
+                                    for (model in selectedAtSend) {
+                                        val colleaguesContext = teamAnswers.map { answer ->
+                                            ChatMessage(
+                                                "Ответ модели ${answer.modelName}:\n${answer.text}",
+                                                true,
+                                                "Команда"
+                                            )
+                                        }
+                                        val modelHistory = historySnapshot + colleaguesContext
+                                        val result = withContext(Dispatchers.IO) {
+                                            askOpenRouter(apiKey, model, modelHistory)
+                                        }
+                                        val answerText = result.getOrElse {
                                             "Не удалось получить ответ: ${it.message ?: "ошибка запроса"}"
                                         }
-                                        messages.add(ChatMessage(text, false, model.name))
+                                        val answer = ChatMessage(answerText, false, model.name)
+                                        teamAnswers.add(answer)
+                                        messages.add(answer)
                                     }
                                     loading = false
                                 }
