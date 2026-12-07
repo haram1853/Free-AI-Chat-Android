@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
@@ -50,12 +53,54 @@ data class AiModel(val name: String, val modelId: String, val description: Strin
 data class ChatMessage(val text: String, val fromUser: Boolean, val modelName: String)
 
 private val models = listOf(
-    AiModel("Auto Free", "openrouter/free", "Автоматический выбор бесплатной модели"),
-    AiModel("DeepSeek", "deepseek/deepseek-r1:free", "Рассуждения и анализ"),
-    AiModel("Qwen", "qwen/qwen3-4b:free", "Универсальная модель"),
-    AiModel("Llama", "meta-llama/llama-3.3-70b-instruct:free", "Универсальные ответы"),
-    AiModel("Gemma", "google/gemma-3-12b-it:free", "Модель Google")
+    AiModel("Auto Free", "openrouter/free", "Маршрутизатор: выбирает доступную бесплатную модель")
 )
+
+private fun fetchFreeCatalog(): List<AiModel> {
+    val client = OkHttpClient.Builder().callTimeout(35, TimeUnit.SECONDS).build()
+    val request = Request.Builder().url("https://openrouter.ai/api/v1/models").get().build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw IllegalStateException("Каталог: HTTP ${response.code}")
+        val data = JSONObject(response.body?.string().orEmpty()).optJSONArray("data")
+            ?: throw IllegalStateException("OpenRouter не вернул список моделей")
+        val free = mutableListOf<AiModel>()
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            val pricing = item.optJSONObject("pricing") ?: continue
+            val architecture = item.optJSONObject("architecture") ?: continue
+            val output = architecture.optJSONArray("output_modalities") ?: continue
+            val endpoints = item.optJSONArray("endpoints") ?: continue
+            val hasTextOutput = (0 until output.length()).any { output.optString(it) == "text" }
+            val hasChat = (0 until endpoints.length()).any { endpoints.optString(it) == "/api/v1/chat/completions" }
+            val freePrice = pricing.optString("prompt") == "0" && pricing.optString("completion") == "0"
+            val toolOnly = id.contains("toolcall", ignoreCase = true)
+            if (id.isBlank() || id == "openrouter/free" || !freePrice || !hasTextOutput || !hasChat || toolOnly) continue
+            val name = item.optString("name").ifBlank { id }
+            val description = item.optString("description").replace(Regex("\\s+"), " ").take(150)
+                .ifBlank { "Бесплатная текстовая модель OpenRouter" }
+            free.add(AiModel(name, id, description))
+        }
+        val ordered = free.distinctBy { it.modelId }.sortedByDescending { 
+            runCatching { JSONObject().put("created", 0).optLong("created") }.getOrDefault(0L)
+        }
+        return (listOf(models.first()) + ordered.take(19)).distinctBy { it.modelId }.take(20)
+    }
+}
+
+private fun checkModelAvailability(apiKey: String, model: AiModel): Result<Boolean> = runCatching {
+    if (model.modelId == "openrouter/free") return@runCatching true
+    val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    val url = "https://openrouter.ai/api/v1/models/${model.modelId}/endpoints"
+    val request = Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) return@runCatching false
+        val root = JSONObject(response.body?.string().orEmpty())
+        val data = root.optJSONObject("data")
+        val endpoints = data?.optJSONArray("endpoints") ?: root.optJSONArray("endpoints")
+        endpoints != null && endpoints.length() > 0
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,13 +124,33 @@ fun FreeAiHubApp() {
         )
     }
     var apiKey by remember { mutableStateOf(securePrefs.getString("openrouter_key", "") ?: "") }
+    val catalogModels = remember { mutableStateListOf<AiModel>().apply { addAll(models) } }
     val selectedModels = remember { mutableStateListOf(models.first()) }
+    val availability = remember { mutableStateMapOf<String, String>() }
+    var showCatalog by remember { mutableStateOf(false) }
+    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogSearch by remember { mutableStateOf("") }
+    var checkingAvailability by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        catalogLoading = true
+        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog() } }
+            .onSuccess { fetched ->
+                catalogModels.clear()
+                catalogModels.addAll(fetched)
+                val stillAvailable = selectedModels.mapNotNull { old -> fetched.firstOrNull { it.modelId == old.modelId } }
+                selectedModels.clear()
+                selectedModels.addAll(stillAvailable.ifEmpty { listOf(fetched.first()) })
+            }
+            .onFailure { catalogError = "Не удалось обновить каталог: ${it.message ?: "ошибка сети"}" }
+        catalogLoading = false
+    }
     val accent = Color(0xFFB8D7FF)
     val muted = Color(0xFFAAB9D0)
 
@@ -131,6 +196,9 @@ fun FreeAiHubApp() {
                         Text("AI Hub", fontSize = 23.sp, fontWeight = FontWeight.Bold)
                         Text("Несколько ИИ — один диалог", color = muted, fontSize = 12.sp)
                     }
+                    IconButton(onClick = { showCatalog = true }) {
+                        Icon(Icons.Default.GridView, "Каталог моделей", tint = accent)
+                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, "Настройки", tint = accent)
                     }
@@ -153,7 +221,7 @@ fun FreeAiHubApp() {
                         .padding(15.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("МОДЕЛИ В ЭТОМ ЧАТЕ", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("УЧАСТНИКИ КОМАНДЫ", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
                         Text("${selectedModels.size} выбрано", color = accent, fontSize = 11.sp)
                     }
@@ -162,7 +230,7 @@ fun FreeAiHubApp() {
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        models.forEach { model ->
+                        catalogModels.filter { it.modelId in selectedModels.map { selected -> selected.modelId } }.forEach { model ->
                             val isSelected = selectedModels.any { it.modelId == model.modelId }
                             FilterChip(
                                 selected = isSelected,
@@ -193,7 +261,7 @@ fun FreeAiHubApp() {
                     }
                     Spacer(Modifier.height(7.dp))
                     Text(
-                        "Командный режим: модели отвечают по очереди и учитывают ответы предыдущих участников.",
+                        "В каталоге до 20 бесплатных текстовых моделей. Нажми значок сетки, чтобы выбрать участников и проверить провайдеров.",
                         color = muted, fontSize = 11.sp
                     )
                 }
@@ -336,6 +404,131 @@ fun FreeAiHubApp() {
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp)
                 )
             }
+        }
+
+        if (showCatalog) {
+            AlertDialog(
+                onDismissRequest = { if (!checkingAvailability) showCatalog = false },
+                title = {
+                    Column {
+                        Text("Каталог AI Hub")
+                        Text("${catalogModels.size}/20 бесплатных моделей", color = accent, fontSize = 12.sp)
+                    }
+                },
+                text = {
+                    Column(Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = catalogSearch,
+                            onValueChange = { catalogSearch = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Поиск модели") }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${selectedModels.size} в команде", color = accent, fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                enabled = !catalogLoading && !checkingAvailability,
+                                onClick = {
+                                    scope.launch {
+                                        catalogLoading = true
+                                        catalogError = null
+                                        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog() } }
+                                            .onSuccess { fetched ->
+                                                catalogModels.clear()
+                                                catalogModels.addAll(fetched)
+                                                val kept = selectedModels.mapNotNull { old -> fetched.firstOrNull { it.modelId == old.modelId } }
+                                                selectedModels.clear()
+                                                selectedModels.addAll(kept.ifEmpty { listOf(fetched.first()) })
+                                                availability.clear()
+                                            }
+                                            .onFailure { catalogError = it.message ?: "Ошибка обновления" }
+                                        catalogLoading = false
+                                    }
+                                }
+                            ) { Icon(Icons.Default.Refresh, null); Text("Обновить") }
+                        }
+                        if (catalogLoading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        if (catalogError != null) {
+                            Text(catalogError!!, color = Color(0xFFFFB4AB), fontSize = 11.sp)
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            items(catalogModels.filter {
+                                it.name.contains(catalogSearch, true) ||
+                                    it.modelId.contains(catalogSearch, true) ||
+                                    it.description.contains(catalogSearch, true)
+                            }) { model ->
+                                val chosen = selectedModels.any { it.modelId == model.modelId }
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = if (chosen) 0.10f else 0.035f))
+                                        .clickable {
+                                            if (chosen) {
+                                                if (selectedModels.size > 1) selectedModels.removeAll { it.modelId == model.modelId }
+                                            } else {
+                                                selectedModels.add(model)
+                                            }
+                                        }
+                                        .padding(9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = chosen,
+                                        onCheckedChange = { checked ->
+                                            if (checked) selectedModels.add(model)
+                                            else if (selectedModels.size > 1) selectedModels.removeAll { it.modelId == model.modelId }
+                                        }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(model.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(model.modelId, color = muted, fontSize = 9.sp)
+                                        Text(model.description, color = muted, fontSize = 10.sp, maxLines = 2)
+                                        val state = availability[model.modelId]
+                                        if (state != null) {
+                                            Text(state, color = if (state.startsWith("Доступна")) Color(0xFF9BE5B2) else Color(0xFFFFB4AB), fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Проверка запрашивает список активных провайдеров модели. Это предварительный статус: фактический запрос всё равно может встретить лимит или временную ошибку.",
+                            color = muted, fontSize = 10.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCatalog = false }) { Text("Готово") }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !checkingAvailability && apiKey.isNotBlank(),
+                        onClick = {
+                            checkingAvailability = true
+                            scope.launch {
+                                val toCheck = selectedModels.toList()
+                                toCheck.forEach { model ->
+                                    availability[model.modelId] = "Проверяем…"
+                                    val result = withContext(Dispatchers.IO) { checkModelAvailability(apiKey, model) }
+                                    availability[model.modelId] = if (result.getOrDefault(false)) "Доступна: провайдер найден" else "Нет доступного провайдера"
+                                }
+                                checkingAvailability = false
+                            }
+                        }
+                    ) {
+                        if (checkingAvailability) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        else Text("Проверить выбранные")
+                    }
+                }
+            )
         }
 
         if (showSettings) {
