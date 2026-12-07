@@ -81,9 +81,7 @@ private fun fetchFreeCatalog(): List<AiModel> {
                 .ifBlank { "Бесплатная текстовая модель OpenRouter" }
             free.add(AiModel(name, id, description))
         }
-        val ordered = free.distinctBy { it.modelId }.sortedByDescending { 
-            runCatching { JSONObject().put("created", 0).optLong("created") }.getOrDefault(0L)
-        }
+        val ordered = free.distinctBy { it.modelId }
         return (listOf(models.first()) + ordered.take(19)).distinctBy { it.modelId }.take(20)
     }
 }
