@@ -92,7 +92,10 @@ async def free_catalog() -> list[dict[str, Any]]:
         pricing = item.get("pricing") or {}
         architecture = item.get("architecture") or {}
         modalities = architecture.get("output_modalities") or ["text"]
-        is_free = str(pricing.get("prompt", "")) in ("0", "0.0") and str(pricing.get("completion", "")) in ("0", "0.0")
+        try:
+            is_free = float(pricing.get("prompt", 1)) == 0.0 and float(pricing.get("completion", 1)) == 0.0
+        except (TypeError, ValueError):
+            is_free = False
         if not model_id or model_id in seen or not is_free or "text" not in modalities:
             continue
         if any(tag in model_id.lower() for tag in ("embed", "moderation", "whisper", "tts", "image")):
