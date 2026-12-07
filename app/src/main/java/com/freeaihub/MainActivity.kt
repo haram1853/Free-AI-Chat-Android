@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -33,8 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -48,6 +46,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.net.URLEncoder
 
 data class AiModel(val name: String, val modelId: String, val description: String)
 data class ChatMessage(val text: String, val fromUser: Boolean, val modelName: String)
@@ -56,47 +55,34 @@ private val models = listOf(
     AiModel("Auto Free", "openrouter/free", "Маршрутизатор: выбирает доступную бесплатную модель")
 )
 
-private fun fetchFreeCatalog(): List<AiModel> {
+private fun normalizeServerUrl(value: String): String = value.trim().trimEnd('/')
+
+private fun fetchFreeCatalog(serverUrl: String): List<AiModel> {
     val client = OkHttpClient.Builder().callTimeout(35, TimeUnit.SECONDS).build()
-    val request = Request.Builder().url("https://openrouter.ai/api/v1/models").get().build()
+    val request = Request.Builder().url("${normalizeServerUrl(serverUrl)}/api/models").get().build()
     client.newCall(request).execute().use { response ->
         if (!response.isSuccessful) throw IllegalStateException("Каталог: HTTP ${response.code}")
         val data = JSONObject(response.body?.string().orEmpty()).optJSONArray("data")
-            ?: throw IllegalStateException("OpenRouter не вернул список моделей")
-        val free = mutableListOf<AiModel>()
+            ?: throw IllegalStateException("Сервер не вернул каталог моделей")
+        val result = mutableListOf<AiModel>()
         for (i in 0 until data.length()) {
             val item = data.optJSONObject(i) ?: continue
             val id = item.optString("id")
-            val pricing = item.optJSONObject("pricing") ?: continue
-            val architecture = item.optJSONObject("architecture") ?: continue
-            val output = architecture.optJSONArray("output_modalities") ?: continue
-            val endpoints = item.optJSONArray("endpoints") ?: continue
-            val hasTextOutput = (0 until output.length()).any { output.optString(it) == "text" }
-            val hasChat = (0 until endpoints.length()).any { endpoints.optString(it) == "/api/v1/chat/completions" }
-            val freePrice = pricing.optString("prompt") == "0" && pricing.optString("completion") == "0"
-            val toolOnly = id.contains("toolcall", ignoreCase = true)
-            if (id.isBlank() || id == "openrouter/free" || !freePrice || !hasTextOutput || !hasChat || toolOnly) continue
-            val name = item.optString("name").ifBlank { id }
-            val description = item.optString("description").replace(Regex("\\s+"), " ").take(150)
-                .ifBlank { "Бесплатная текстовая модель OpenRouter" }
-            free.add(AiModel(name, id, description))
+            if (id.isBlank()) continue
+            result.add(AiModel(item.optString("name").ifBlank { id }, id, item.optString("description").ifBlank { "Бесплатная текстовая модель" }))
         }
-        val ordered = free.distinctBy { it.modelId }
-        return (listOf(models.first()) + ordered.take(19)).distinctBy { it.modelId }.take(20)
+        if (result.isEmpty()) throw IllegalStateException("Сервер пока не нашёл бесплатных моделей")
+        return result.take(20)
     }
 }
 
-private fun checkModelAvailability(apiKey: String, model: AiModel): Result<Boolean> = runCatching {
-    if (model.modelId == "openrouter/free") return@runCatching true
+private fun checkModelAvailability(serverUrl: String, model: AiModel): Result<Boolean> = runCatching {
+    val encoded = URLEncoder.encode(model.modelId, "UTF-8")
     val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
-    val url = "https://openrouter.ai/api/v1/models/${model.modelId}/endpoints"
-    val request = Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build()
+    val request = Request.Builder().url("${normalizeServerUrl(serverUrl)}/api/models/availability?model_id=$encoded").get().build()
     client.newCall(request).execute().use { response ->
         if (!response.isSuccessful) return@runCatching false
-        val root = JSONObject(response.body?.string().orEmpty())
-        val data = root.optJSONObject("data")
-        val endpoints = data?.optJSONArray("endpoints") ?: root.optJSONArray("endpoints")
-        endpoints != null && endpoints.length() > 0
+        JSONObject(response.body?.string().orEmpty()).optBoolean("available", false)
     }
 }
 
@@ -111,17 +97,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FreeAiHubApp() {
     val context = LocalContext.current
-    val masterKey = remember {
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-    }
-    val securePrefs = remember {
-        EncryptedSharedPreferences.create(
-            context, "secure_ai_settings", masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }
-    var apiKey by remember { mutableStateOf(securePrefs.getString("openrouter_key", "") ?: "") }
+    val preferences = remember { context.getSharedPreferences("ai_hub_settings", android.content.Context.MODE_PRIVATE) }
+    var serverUrl by remember { mutableStateOf(preferences.getString("server_url", "") ?: "") }
     val catalogModels = remember { mutableStateListOf<AiModel>().apply { addAll(models) } }
     val selectedModels = remember { mutableStateListOf(models.first()) }
     val availability = remember { mutableStateMapOf<String, String>() }
@@ -136,9 +113,13 @@ fun FreeAiHubApp() {
     var error by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(serverUrl) {
+        if (serverUrl.isBlank()) {
+            catalogError = "Укажи адрес AI Hub сервера в настройках."
+            return@LaunchedEffect
+        }
         catalogLoading = true
-        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog() } }
+        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog(serverUrl) } }
             .onSuccess { fetched ->
                 catalogModels.clear()
                 catalogModels.addAll(fetched)
@@ -259,7 +240,7 @@ fun FreeAiHubApp() {
                     }
                     Spacer(Modifier.height(7.dp))
                     Text(
-                        "В каталоге до 20 бесплатных текстовых моделей. Нажми значок сетки, чтобы выбрать участников и проверить провайдеров.",
+                        "До 20 бесплатных моделей с нашего сервера. Выбери участников команды в каталоге.",
                         color = muted, fontSize = 11.sp
                     )
                 }
@@ -355,8 +336,8 @@ fun FreeAiHubApp() {
                         enabled = draft.isNotBlank() && !loading,
                         onClick = {
                             val prompt = draft.trim()
-                            if (apiKey.isBlank()) {
-                                error = "Добавь API-ключ OpenRouter в настройках."
+                            if (serverUrl.isBlank()) {
+                                error = "Сначала укажи адрес AI Hub сервера в настройках."
                                 showSettings = true
                             } else {
                                 draft = ""
@@ -379,7 +360,7 @@ fun FreeAiHubApp() {
                                         }
                                         val modelHistory = historySnapshot + colleaguesContext
                                         val result = withContext(Dispatchers.IO) {
-                                            askOpenRouter(apiKey, model, modelHistory)
+                                            askOpenRouter(serverUrl, model, modelHistory)
                                         }
                                         val answerText = result.getOrElse {
                                             "Не удалось получить ответ: ${it.message ?: "ошибка запроса"}"
@@ -397,7 +378,7 @@ fun FreeAiHubApp() {
                     }
                 }
                 Text(
-                    "Бесплатные модели и лимиты зависят от OpenRouter.",
+                    "Запросы проходят через AI Hub сервер. Бесплатные модели имеют лимиты.",
                     color = Color(0xFF8493AA), fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp)
                 )
@@ -432,7 +413,7 @@ fun FreeAiHubApp() {
                                     scope.launch {
                                         catalogLoading = true
                                         catalogError = null
-                                        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog() } }
+                                        runCatching { withContext(Dispatchers.IO) { fetchFreeCatalog(serverUrl) } }
                                             .onSuccess { fetched ->
                                                 catalogModels.clear()
                                                 catalogModels.addAll(fetched)
@@ -508,14 +489,14 @@ fun FreeAiHubApp() {
                 },
                 dismissButton = {
                     TextButton(
-                        enabled = !checkingAvailability && apiKey.isNotBlank(),
+                        enabled = !checkingAvailability && serverUrl.isNotBlank(),
                         onClick = {
                             checkingAvailability = true
                             scope.launch {
                                 val toCheck = selectedModels.toList()
                                 toCheck.forEach { model ->
                                     availability[model.modelId] = "Проверяем…"
-                                    val result = withContext(Dispatchers.IO) { checkModelAvailability(apiKey, model) }
+                                    val result = withContext(Dispatchers.IO) { checkModelAvailability(serverUrl, model) }
                                     availability[model.modelId] = if (result.getOrDefault(false)) "Доступна: провайдер найден" else "Нет доступного провайдера"
                                 }
                                 checkingAvailability = false
@@ -530,29 +511,29 @@ fun FreeAiHubApp() {
         }
 
         if (showSettings) {
-            var keyDraft by remember { mutableStateOf(apiKey) }
+            var urlDraft by remember { mutableStateOf(serverUrl) }
             AlertDialog(
                 onDismissRequest = { showSettings = false },
-                icon = { Icon(Icons.Default.Key, null, tint = accent) },
-                title = { Text("Подключение моделей") },
+                icon = { Icon(Icons.Default.Cloud, null, tint = accent) },
+                title = { Text("Подключение к AI Hub") },
                 text = {
                     Column {
-                        Text("Вставь API-ключ OpenRouter. Он хранится локально в зашифрованном хранилище Android.", fontSize = 13.sp)
+                        Text("Вставь адрес сервера. API-ключ OpenRouter хранится только на сервере — в приложении он не нужен.", fontSize = 13.sp)
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
-                            value = keyDraft, onValueChange = { keyDraft = it },
-                            label = { Text("OpenRouter API key") },
-                            placeholder = { Text("sk-or-…") },
+                            value = urlDraft, onValueChange = { urlDraft = it },
+                            label = { Text("Server URL") },
+                            placeholder = { Text("https://your-ai-hub.onrender.com") },
                             singleLine = true
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("Ключ создаётся в личном кабинете OpenRouter. Некоторые бесплатные модели могут быть временно недоступны.", color = accent, fontSize = 12.sp)
+                        Text("Сначала сервер нужно развернуть и добавить OPENROUTER_API_KEY в секреты хостинга.", color = accent, fontSize = 12.sp)
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        apiKey = keyDraft.trim()
-                        securePrefs.edit().putString("openrouter_key", apiKey).apply()
+                        serverUrl = normalizeServerUrl(urlDraft)
+                        preferences.edit().putString("server_url", serverUrl).apply()
                         showSettings = false
                     }) { Text("Сохранить") }
                 },
@@ -563,7 +544,7 @@ fun FreeAiHubApp() {
 }
 
 private fun askOpenRouter(
-    apiKey: String,
+    serverUrl: String,
     model: AiModel,
     history: List<ChatMessage>
 ): Result<String> = runCatching {
@@ -581,11 +562,8 @@ private fun askOpenRouter(
         .put("messages", msgs)
         .put("temperature", 0.7)
     val request = Request.Builder()
-        .url("https://openrouter.ai/api/v1/chat/completions")
-        .header("Authorization", "Bearer $apiKey")
+        .url("${normalizeServerUrl(serverUrl)}/api/chat/completions")
         .header("Content-Type", "application/json")
-        .header("HTTP-Referer", "https://github.com/haram1853/Free-AI-Chat-Android")
-        .header("X-Title", "Free AI Hub")
         .post(payload.toString().toRequestBody("application/json".toMediaType()))
         .build()
     client.newCall(request).execute().use { response ->
