@@ -1,34 +1,31 @@
-# Free AI Hub for Android
+# AI Hub for Android
 
-Android chat app built with Kotlin + Jetpack Compose. The interface uses a dark One UI-inspired layout with translucent, rounded Liquid Glass-style panels.
+Android chat app built with Kotlin + Jetpack Compose. Dark One UI-inspired interface with translucent Liquid Glass-style panels and a multi-model team chat.
 
 ## Features
-- Model picker: DeepSeek, Qwen, Llama, Gemma and **Auto Free**.
-- OpenRouter-compatible chat completions API.
-- API key stored locally using AndroidX Security Crypto encrypted preferences.
-- Model label on each assistant response.
-- GitHub Actions workflow builds a debug APK.
+- Live catalogue of up to 20 free text models from the AI Hub gateway.
+- Choose multiple models to form a team.
+- Sequential collaboration: each model receives the earlier models' answers.
+- Availability check through the gateway.
+- The Android app does **not** ask users for an OpenRouter API key. It stores only the gateway URL.
 
-## Important: free model availability
-The **Auto Free** option uses OpenRouter's `openrouter/free` router and chooses a currently available free model. Free models have rate limits and availability can change.
+## Important
+The gateway must be deployed and configured by the project owner. The owner adds their OpenRouter API key as a secret named `OPENROUTER_API_KEY` in the hosting dashboard. The key is never committed to this repository and is never embedded in the APK.
 
-The DeepSeek, Qwen and Llama entries are presets, not a promise that those providers currently offer a free route. If a selected route is no longer free or has been removed, the provider may reject the request. Check the current catalogue before relying on a specific model.
+Free model availability, rate limits and provider capacity are controlled by OpenRouter. A free hosting plan may sleep when idle and cold-start. The shared gateway has basic per-IP rate limiting; it is a starter deployment, not intended for unrestricted public traffic.
 
-OpenRouter's free-tier limits and model catalogue are controlled by OpenRouter, not by this app. A provider may change limits, require verification, or temporarily have no capacity.
+## Deploy the gateway
+1. Open this repository in Render and create a new **Blueprint** from `render.yaml`.
+2. Open the created service's Environment settings.
+3. Add `OPENROUTER_API_KEY` as a secret (do not put the key in GitHub files or in chat).
+4. Deploy and open `https://YOUR-SERVICE.onrender.com/health`.
+5. When it returns `configured: true`, copy the service URL.
+6. In the Android app, open Settings and paste that URL into **Server URL**.
 
-## Setup
-1. Create an OpenRouter account and an API key in its dashboard.
-2. Install the app and open Settings.
-3. Paste your key and save it.
-4. Choose **Auto Free** for automatic selection from the currently available free models, or try a specific model preset.
+See [backend/README.md](backend/README.md) for deployment details and API routes.
 
-Do not share your API key or commit it to GitHub. The app does not contain a bundled key.
-
-## Build
-Open this repository in Android Studio and run the app, or use GitHub Actions:
-1. Open **Actions**.
-2. Run **Build Android APK**.
-3. Download the `app-debug` artifact after the workflow completes.
+## Build APK
+Open **Actions → Build Android APK**, wait for the workflow to complete, then download the `app-debug` artifact.
 
 ## Project
 - Package: `com.freeaihub`
